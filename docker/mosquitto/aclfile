@@ -1,0 +1,20 @@
+# MQTT ACL Configuration
+# Формат: user topic [read|write|readwrite]
+
+# Серверные сервисы (полный доступ)
+bi_backend topic readwrite #
+bi_backend topic readwrite $SYS/#
+
+# Edge-шлюзы (только запись телеметрии, чтение команд)
+edge-gateway topic write telemetry/#
+edge-gateway topic read commands/#
+edge-gateway topic write status/#
+
+# Инженеры (чтение телеметрии, запись команд)
+engineer topic read telemetry/#
+engineer topic write commands/#
+engineer topic read status/#
+
+# Аналитики (только чтение)
+analyst topic read telemetry/#
+analyst topic read status/#
