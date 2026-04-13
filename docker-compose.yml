@@ -1,0 +1,172 @@
+version: '3.9'
+
+services:
+  # PostgreSQL — основная БД (пользователи, заявки, объекты, тревоги)
+  postgres:
+    image: postgres:16-alpine
+    container_name: bi-postgres
+    environment:
+      POSTGRES_DB: bi_service
+      POSTGRES_USER: bi_admin
+      POSTGRES_PASSWORD: bi_secure_password_2026
+      PGDATA: /var/lib/postgresql/data/pgdata
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bi_admin -d bi_service"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - bi-network
+
+  # InfluxDB — хранение телеметрии и временных рядов
+  influxdb:
+    image: influxdb:2.7-alpine
+    container_name: bi-influxdb
+    environment:
+      DOCKER_INFLUXDB_INIT_MODE: setup
+      DOCKER_INFLUXDB_INIT_USERNAME: admin
+      DOCKER_INFLUXDB_INIT_PASSWORD: admin_secure_password_2026
+      DOCKER_INFLUXDB_INIT_ORG: bi_service
+      DOCKER_INFLUXDB_INIT_BUCKET: telemetry
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: bi-influxdb-admin-token
+      DOCKER_INFLUXDB_INIT_RETENTION: 730d  # 2 года хранения
+    ports:
+      - "8086:8086"
+    volumes:
+      - influxdb_data:/var/lib/influxdb2
+      - ./docker/influxdb/init.sh:/docker/entrypoint.sh
+    healthcheck:
+      test: ["CMD", "influx", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - bi-network
+
+  # MQTT Broker (Mosquitto) — приём телеметрии от edge-шлюзов
+  mosquitto:
+    image: eclipse-mosquitto:2.0
+    container_name: bi-mosquitto
+    ports:
+      - "1883:1883"
+      - "9001:9001"
+    volumes:
+      - ./docker/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf
+      - ./docker/mosquitto/passwd:/mosquitto/config/passwd
+    healthcheck:
+      test: ["CMD", "mosquitto_sub", "-t", "$SYS/#", "-C", "1", "-W", "3", "-u", "bi_mqtt", "-P", "mqtt_password"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - bi-network
+
+  # Redis — кэш, сессии, rate limiting, очереди задач
+  redis:
+    image: redis:7-alpine
+    container_name: bi-redis
+    command: redis-server --requirepass bi_redis_password_2026 --maxmemory 512mb --maxmemory-policy allkeys-lru
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "bi_redis_password_2026", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - bi-network
+
+  # Backend API — NestJS
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: bi-backend
+    environment:
+      NODE_ENV: development
+      PORT: 3000
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_USERNAME: bi_admin
+      DATABASE_PASSWORD: bi_secure_password_2026
+      DATABASE_NAME: bi_service
+      INFLUXDB_URL: http://influxdb:8086
+      INFLUXDB_TOKEN: bi-influxdb-admin-token
+      INFLUXDB_ORG: bi_service
+      INFLUXDB_BUCKET: telemetry
+      MQTT_HOST: mosquitto
+      MQTT_PORT: 1883
+      MQTT_USERNAME: bi_mqtt
+      MQTT_PASSWORD: mqtt_password
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: bi_redis_password_2026
+      JWT_SECRET: bi-jwt-secret-key-2026-ultra-secure
+      JWT_EXPIRES_IN: 24h
+      JWT_REFRESH_SECRET: bi-jwt-refresh-secret-key-2026
+      JWT_REFRESH_EXPIRES_IN: 7d
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./backend:/app
+      - /app/node_modules
+    depends_on:
+      postgres:
+        condition: service_healthy
+      influxdb:
+        condition: service_healthy
+      mosquitto:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - bi-network
+
+  # Frontend — Next.js
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: bi-frontend
+    environment:
+      NODE_ENV: development
+      PORT: 3001
+      NEXT_PUBLIC_API_URL: http://localhost:3000/api
+      NEXT_PUBLIC_WS_URL: ws://localhost:3000
+    ports:
+      - "3001:3001"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+      - /app/.next
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3001"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - bi-network
+
+volumes:
+  postgres_data:
+  influxdb_data:
+  redis_data:
+
+networks:
+  bi-network:
+    driver: bridge
